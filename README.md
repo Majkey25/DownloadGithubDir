@@ -34,7 +34,7 @@ DownloadGithubDir is a fast, client-side tool that lets users download a specifi
 
 ## How it works
 1. The browser calls GitHub's Git Trees API to list the complete selected folder.
-2. Each file is fetched in parallel and assembled in memory.
+2. The browser fetches files in parallel. If several paths share the same Git blob, it fetches the content once per download and keeps every path in the ZIP.
 3. JSZip packages everything into a ZIP and triggers a download.
 
 ## Quick start
@@ -55,7 +55,8 @@ python -m http.server 8000
 3. The workflow in `.github/workflows/pages.yml` deploys automatically on each push.
 
 ## Configuration
-- **Branch/Tag**: Override the default branch to download a specific release or tag.
+- **Branch or tag** overrides the revision while keeping the folder from the URL. You can also enter a commit SHA.
+- If a branch and tag share a name, `/tree/main/src` selects the branch. Use `/tree/refs/tags/main/src` for the tag or `/tree/refs/heads/main/src` for the branch.
 - **Token**: Provide a fine-scoped Personal Access Token if you see `403` or need private access.
 
 ## Security & privacy
