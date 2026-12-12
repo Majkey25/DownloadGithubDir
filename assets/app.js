@@ -98,7 +98,7 @@ async function downloadFlow({ parsed, branchOverride, token, signal }) {
   const target = await resolveTarget({ parsed, branchOverride, token, signal });
 
   setStatus('Listing files...', 14);
-  const files = await collectFiles({
+  const { blobs, fileCount } = await collectFiles({
     owner,
     repo,
     directory: target.directory,
@@ -108,7 +108,7 @@ async function downloadFlow({ parsed, branchOverride, token, signal }) {
     signal
   });
 
-  if (!files.length) {
+  if (!fileCount) {
     throw new Error('No files found in that path');
   }
 
@@ -125,23 +125,24 @@ async function downloadFlow({ parsed, branchOverride, token, signal }) {
     signal.addEventListener('abort', cancelPool, { once: true });
   }
 
-  setStatus(`Downloading ${files.length} files...`, 18);
+  setStatus(`Downloading ${fileCount} files...`, 18);
   lastProgressAnnouncement = performance.now();
   try {
     await runPool(
       DEFAULT_CONCURRENCY,
-      files,
+      blobs,
       async file => {
         const data = await downloadFile(file, token, poolController.signal, budget);
         if (poolController.signal.aborted) {
           throw abortError();
         }
 
-        const relativePath = file.path.substring(target.directory.length).replace(/^\//, '');
-        zip.file(relativePath || file.name, data);
-        completed += 1;
-        const percent = 18 + Math.floor((completed / files.length) * 80);
-        updateDownloadProgress(completed, files.length, percent);
+        for (const path of file.archivePaths) {
+          zip.file(path, data, { createFolders: false });
+        }
+        completed += file.archivePaths.length;
+        const percent = 18 + Math.floor((completed / fileCount) * 80);
+        updateDownloadProgress(completed, fileCount, percent);
       },
       poolController
     );
@@ -154,13 +155,42 @@ async function downloadFlow({ parsed, branchOverride, token, signal }) {
   }
 
   setStatus('Packaging ZIP...', 98);
-  const blob = await zip.generateAsync({ type: 'blob' });
+  const blob = await generateZip(zip, signal);
   if (signal.aborted) {
     throw abortError();
   }
 
   saveAs(blob, `${folderLabel.replace(/\W+/g, '-') || 'github-folder'}.zip`);
   setStatus('ZIP downloaded', 100, 'success');
+}
+
+async function generateZip(zip, signal) {
+  const stream = zip.generateInternalStream({ type: 'uint8array' });
+  const chunks = [];
+  let cancel;
+  try {
+    await new Promise((resolve, reject) => {
+      cancel = () => {
+        stream.pause();
+        reject(abortError());
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      stream.on('data', chunk => {
+        // JSZip queues resume, so an early cancel can precede the first chunk.
+        if (signal.aborted) {
+          stream.pause();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on('error', reject);
+      stream.on('end', resolve);
+      stream.resume();
+    });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+  return new Blob(chunks, { type: 'application/zip' });
 }
 
 function parseInput(raw) {
@@ -223,16 +253,13 @@ function parseRepoIdentity(owner, rawRepo) {
 }
 
 async function resolveTarget({ parsed, branchOverride, token, signal }) {
-  let directory = parsed.path || '';
-  let commit = null;
+  const urlTarget = parsed.refTail
+    ? await resolveUrlTarget(parsed.owner, parsed.repo, parsed.refTail, token, signal)
+    : null;
+  const directory = urlTarget?.directory ?? parsed.path;
+  let commit = urlTarget?.commit;
 
-  if (parsed.refTail) {
-    const urlTarget = await resolveUrlTarget(parsed.owner, parsed.repo, parsed.refTail, token, signal);
-    directory = urlTarget.directory;
-    commit = urlTarget.commit;
-  }
-
-  if (branchOverride) {
+  if (branchOverride && branchOverride !== urlTarget?.ref) {
     commit = await requireCommit(parsed.owner, parsed.repo, branchOverride, token, signal);
   } else if (!commit) {
     setStatus('Fetching default branch...', 10);
@@ -245,54 +272,47 @@ async function resolveTarget({ parsed, branchOverride, token, signal }) {
 
 async function resolveUrlTarget(owner, repo, refTail, token, signal) {
   const route = refTail.join('/');
-  const firstSegment = route.split('/')[0];
-  const [heads, tags] = await Promise.all([
-    fetchMatchingRefs(owner, repo, 'heads', firstSegment, token, signal),
-    fetchMatchingRefs(owner, repo, 'tags', firstSegment, token, signal)
-  ]);
-  const candidates = [
-    ...matchingRefNames(heads, 'heads', route, 0),
-    ...matchingRefNames(tags, 'tags', route, 1)
-  ];
-  candidates.sort((left, right) => right.name.length - left.name.length || left.priority - right.priority);
-
-  const selected = candidates[0];
+  const qualified = /^refs\/(heads|tags)\//.exec(route);
+  const shortRoute = qualified ? route.slice(qualified[0].length) : route;
+  const namespaces = qualified ? [qualified[1]] : ['heads', 'tags'];
+  const matches = await Promise.all(namespaces.map(namespace =>
+    fetchMatchingRefs(owner, repo, namespace, shortRoute, token, signal)
+  ));
+  // Stable sorting keeps branches first when a tag has the same name.
+  const [selected] = matches.flat().sort((left, right) => right.name.length - left.name.length);
   if (selected) {
-    const commit = await requireCommit(owner, repo, selected.name, token, signal);
-    const directory = route.slice(selected.name.length).replace(/^\//, '');
-    return { directory, commit };
+    const commit = await requireCommit(owner, repo, selected.ref, token, signal);
+    const directory = shortRoute.slice(selected.name.length).replace(/^\//, '');
+    return { directory, ref: qualified ? selected.ref : selected.name, commit };
   }
 
-  const directCommit = await fetchCommit(owner, repo, refTail[0], token, signal, true);
+  const directCommit = qualified ? null : await fetchCommit(owner, repo, refTail[0], token, signal, true);
   if (directCommit) {
-    return { directory: refTail.slice(1).join('/'), commit: directCommit };
+    return { directory: refTail.slice(1).join('/'), ref: refTail[0], commit: directCommit };
   }
   throw new Error('Branch, tag, or commit in the GitHub URL was not found');
 }
 
-async function fetchMatchingRefs(owner, repo, namespace, prefix, token, signal) {
-  const encodedRef = [namespace, ...prefix.split('/')].map(encodeURIComponent).join('/');
+async function fetchMatchingRefs(owner, repo, namespace, route, token, signal) {
+  const firstSegment = route.split('/')[0];
   const data = await fetchJson(
-    `${buildRepoApiUrl(owner, repo)}/git/matching-refs/${encodedRef}`,
+    `${buildRepoApiUrl(owner, repo)}/git/matching-refs/${namespace}/${encodeURIComponent(firstSegment)}`,
     token,
     signal
   );
   if (!Array.isArray(data)) {
     throw new Error('GitHub returned invalid reference data');
   }
-  return data;
-}
 
-function matchingRefNames(items, namespace, route, priority) {
   const prefix = `refs/${namespace}/`;
   const matches = [];
-  for (const item of items) {
+  for (const item of data) {
     if (typeof item?.ref !== 'string' || !item.ref.startsWith(prefix)) {
       continue;
     }
     const name = item.ref.slice(prefix.length);
     if (route === name || route.startsWith(`${name}/`)) {
-      matches.push({ name, priority });
+      matches.push({ name, ref: item.ref });
     }
   }
   return matches;
@@ -342,7 +362,8 @@ async function collectFiles({ owner, repo, directory, commitSha, treeSha, token,
     signal
   );
   const items = await fetchTree(owner, repo, targetTreeSha, true, token, signal);
-  const files = [];
+  const blobs = new Map();
+  let fileCount = 0;
   let totalBytes = 0;
   for (const item of items) {
     if (item?.type === 'commit') {
@@ -363,25 +384,36 @@ async function collectFiles({ owner, repo, directory, commitSha, treeSha, token,
     ) {
       throw new Error(`GitHub returned invalid file data for ${item?.path ?? 'unknown entry'}`);
     }
-    if (files.length >= MAX_FILES) {
+    if (fileCount >= MAX_FILES) {
       throw new Error(`Folder exceeds the ${MAX_FILES}-file limit`);
     }
     if (item.size > MAX_TOTAL_BYTES - totalBytes) {
       throw new Error(`Folder exceeds the ${MAX_TOTAL_BYTES / (1024 * 1024)} MiB limit`);
     }
 
+    // ZIP limits count every path, even when several paths share a single transfer.
+    fileCount += 1;
     totalBytes += item.size;
+    const sha = item.sha.toLowerCase();
+    const existing = blobs.get(sha);
+    if (existing) {
+      if (existing.size !== item.size) {
+        throw new Error(`GitHub returned conflicting sizes for ${item.path}`);
+      }
+      existing.archivePaths.push(item.path);
+      continue;
+    }
+
     const fullPath = directory ? `${directory}/${item.path}` : item.path;
-    const pathParts = fullPath.split('/');
-    files.push({
+    blobs.set(sha, {
       path: fullPath,
-      name: pathParts[pathParts.length - 1],
+      archivePaths: [item.path],
       size: item.size,
-      apiUrl: buildBlobApiUrl(owner, repo, item.sha),
+      apiUrl: buildBlobApiUrl(owner, repo, sha),
       downloadUrl: buildRawUrl(owner, repo, commitSha, fullPath)
     });
   }
-  return files;
+  return { blobs: [...blobs.values()], fileCount };
 }
 
 async function resolveDirectoryTreeSha(owner, repo, rootTreeSha, directory, token, signal) {
@@ -443,7 +475,8 @@ async function readLimitedResponse(response, file, budget, signal) {
     throw new Error('This browser cannot enforce the download size limit');
   }
 
-  const chunks = [];
+  // JSZip reads Blob inputs into separate buffers for each archive path.
+  const data = new Uint8Array(file.size);
   let fileBytes = 0;
   try {
     while (true) {
@@ -460,9 +493,9 @@ async function readLimitedResponse(response, file, budget, signal) {
       if (value.byteLength > MAX_TOTAL_BYTES - budget.received) {
         throw new Error('Downloaded data exceeded the total size limit');
       }
+      data.set(value, fileBytes);
       fileBytes += value.byteLength;
       budget.received += value.byteLength;
-      chunks.push(value);
     }
   } catch (error) {
     try {
@@ -479,7 +512,7 @@ async function readLimitedResponse(response, file, budget, signal) {
   if (fileBytes !== file.size) {
     throw new Error(`Downloaded size did not match ${file.path}`);
   }
-  return new Blob(chunks);
+  return data;
 }
 
 async function fetchJson(url, token, signal, allowNotFound = false) {
