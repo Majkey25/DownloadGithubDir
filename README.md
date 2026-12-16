@@ -9,7 +9,7 @@
 ![Last Commit](https://img.shields.io/badge/last%20commit-recent-lightgrey)
 [![GitHub Pages](https://img.shields.io/badge/pages-deploy-blueviolet)](./.github/workflows/pages.yml)
 
-DownloadGithubDir is a fast, client-side tool that lets users download a specific folder from any GitHub repository as a ZIP file. It runs entirely in the browser (no backend), so it is safe to host on GitHub Pages and simple to operate.
+Download one folder from a GitHub repository as a ZIP. Paste the folder URL into the browser and choose the revision you want to keep.
 
 ## Table of contents
 - [Highlights](#highlights)
@@ -33,9 +33,20 @@ DownloadGithubDir is a fast, client-side tool that lets users download a specifi
 - GitHub Pages workflow included for one-click hosting.
 
 ## How it works
-1. The browser calls GitHub's Git Trees API to list the complete selected folder.
-2. The browser fetches files in parallel. If several paths share the same Git blob, it fetches the content once per download and keeps every path in the ZIP.
-3. JSZip packages everything into a ZIP and triggers a download.
+
+A branch can move while a download is running. [The downloader](assets/app.js) resolves the revision once and uses that commit for the rest of the operation.
+
+```mermaid
+flowchart TD
+    URL["Folder URL and optional ref"] --> SHA["Resolve commit"]
+    SHA --> Tree["Find the directory tree"]
+    Tree --> OK{"Complete and safe to extract?"}
+    OK -->|No| Stop["Stop before saving a ZIP"]
+    OK -->|Yes| Blobs["Fetch distinct blobs"]
+    Blobs --> ZIP["Write each original path into the ZIP"]
+```
+
+If a large folder fails because GitHub truncated the tree, select a smaller subfolder. If a filename is rejected, check the [ZIP path rules](assets/zip-path.js).
 
 ## Quick start
 ```bash
