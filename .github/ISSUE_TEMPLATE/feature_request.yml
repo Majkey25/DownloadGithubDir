@@ -1,0 +1,27 @@
+name: "Feature proposal"
+description: "Propose one improvement and its acceptance check"
+body:
+  - type: markdown
+    attributes:
+      value: "Describe the problem before suggesting an implementation. For a substantial change, agree on scope with a maintainer before starting work."
+  - type: textarea
+    id: problem
+    attributes:
+      label: "User problem"
+      description: "Describe the task that is difficult today."
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: "Smallest useful change"
+      description: "What observable behavior would solve it?"
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: "How to verify"
+      description: "How could a reviewer tell that it works?"
+    validations:
+      required: true

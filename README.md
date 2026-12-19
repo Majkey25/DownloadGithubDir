@@ -92,6 +92,9 @@ python -m http.server 8000
 - Versioning follows [SemVer](https://semver.org/).
 
 ## Contributing
+
+Anyone can contribute. See [Contributing](CONTRIBUTING.md) for the fork-and-PR process and how to check your change.
+
 1. Fork the repo and create a feature branch.
 2. Keep changes small and focused.
 3. Open a pull request with a clear description.
