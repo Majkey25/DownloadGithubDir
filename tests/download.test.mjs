@@ -191,6 +191,34 @@ test('a direct commit URL with the same override needs only one commit lookup', 
   assert.equal(fetch.mock.calls.filter(call => call.arguments[0] === lookup).length, 1);
 });
 
+test('default downloads pin one commit without a separate repository lookup', async t => {
+  controls.branch.value = '';
+  const responses = mockRepository(t, [original]);
+  responses.set(api, { default_branch: 'main' });
+  responses.set(`${api}/commits?per_page=1`, commitResponse(commit, root));
+  await submit();
+  assert.equal(controls['status-text'].textContent, 'ZIP downloaded');
+  assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), [
+    `${api}/commits?per_page=1`,
+    `${api}/git/trees/${root}`,
+    `${api}/git/trees/${directory}?recursive=1`,
+    encodeURI(raw + original.path)
+  ]);
+  const zip = await JSZip.loadAsync(saveAs.mock.calls[0].arguments[0], { checkCRC32: true });
+  assert.deepEqual(await zip.file(original.path).async('uint8array'), binary);
+});
+
+test('invalid default commit data stops the download before listing files', async t => {
+  controls.branch.value = '';
+  const responses = mockRepository(t);
+  responses.set(`${api}/commits?per_page=1`, null);
+  t.mock.method(console, 'error', () => {});
+  await submit();
+  assert.equal(controls['status-text'].textContent, 'GitHub returned invalid commit data');
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(saveAs.mock.callCount(), 0);
+});
+
 test('nested downloads fetch each blob once and keep every relative file without extra directory records', async t => {
   mockRepository(t);
   await submit();
