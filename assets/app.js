@@ -263,8 +263,7 @@ async function resolveTarget({ parsed, branchOverride, token, signal }) {
     commit = await requireCommit(parsed.owner, parsed.repo, branchOverride, token, signal);
   } else if (!commit) {
     setStatus('Fetching default branch...', 10);
-    const branch = await fetchDefaultBranch(parsed.owner, parsed.repo, token, signal);
-    commit = await requireCommit(parsed.owner, parsed.repo, branch, token, signal);
+    commit = await fetchCommit(parsed.owner, parsed.repo, null, token, signal, false);
   }
 
   return { directory, commitSha: commit.sha, treeSha: commit.treeSha };
@@ -318,14 +317,6 @@ async function fetchMatchingRefs(owner, repo, namespace, route, token, signal) {
   return matches;
 }
 
-async function fetchDefaultBranch(owner, repo, token, signal) {
-  const data = await fetchJson(buildRepoApiUrl(owner, repo), token, signal);
-  if (typeof data?.default_branch !== 'string' || !data.default_branch) {
-    throw new Error('Cannot detect default branch');
-  }
-  return data.default_branch;
-}
-
 async function requireCommit(owner, repo, ref, token, signal) {
   const commit = await fetchCommit(owner, repo, ref, token, signal, true);
   if (!commit) {
@@ -335,9 +326,11 @@ async function requireCommit(owner, repo, ref, token, signal) {
 }
 
 async function fetchCommit(owner, repo, ref, token, signal, allowNotFound) {
-  const url = `${buildRepoApiUrl(owner, repo)}/commits?sha=${encodeURIComponent(ref)}&per_page=1`;
+  // With no sha, GitHub starts the list at the repository's default branch.
+  const revision = ref === null ? '' : `sha=${encodeURIComponent(ref)}&`;
+  const url = `${buildRepoApiUrl(owner, repo)}/commits?${revision}per_page=1`;
   const data = await fetchJson(url, token, signal, allowNotFound);
-  if (data === null) {
+  if (allowNotFound && data === null) {
     return null;
   }
   if (!Array.isArray(data) || !data.length) {

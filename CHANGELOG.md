@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.3] - 2026-12-28
+### Changed
+- Resolve the default branch and pin its commit with one GitHub API request.
+
 ## [1.0.1] - 2026-10-22
 ### Fixed
 - Keep personal access tokens out of native form submissions when JavaScript is unavailable.
